@@ -1,4 +1,4 @@
-name: "static:ffmpeg-alpine"
+name: "binary:ffmpeg-alpine"
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  build-static:
+  build-binaries:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -28,23 +28,24 @@ jobs:
         run: echo "CURRENT_COMMIT=$(echo ${GITHUB_SHA} | head -c 7)" >> "$GITHUB_ENV"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
           platforms: all
 
       - name: Set up Docker Buildx
         id: buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Build static FFmpeg binary
-        uses: docker/build-push-action@v5
+      - name: Export Alpine FFmpeg and FFprobe bundle
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           builder: ${{ steps.buildx.outputs.name }}
           context: .
-          file: ./Dockerfile.static
+          file: ./Dockerfile.alpine
+          target: bundle
           build-args: |
             BUILD_IMAGE=${{ matrix.os }}:${{ matrix.os_version }}
             BUILD_DATE=${{ env.CURRENT_DATE }}
@@ -53,8 +54,8 @@ jobs:
           platforms: ${{ matrix.platforms }}
           outputs: type=local,dest=./out
 
-      - name: Upload static ffmpeg binary
-        uses: actions/upload-artifact@v4
+      - name: Upload runtime bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ffmpeg-${{ matrix.platforms }}
-          path: ./out/bin/ffmpeg
+          name: ffmpeg-alpine-runtime
+          path: ./out

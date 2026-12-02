@@ -1,10 +1,10 @@
-ARG BUILD_IMAGE=alpine:3.15
+ARG BUILD_IMAGE=alpine:3.23
 
 FROM $BUILD_IMAGE AS builder
 
 ARG BUILD_DATE=1970-01-01T00:00:00Z
 ARG BUILD_COMMIT=unknown
-ARG FFMPEG_VERSION=none
+ARG FFMPEG_VERSION=9.1
 
 ENV PKG_CONFIG_PATH=/usr/lib/pkgconfig \
   SRC=/usr
@@ -33,6 +33,7 @@ RUN apk add -U \
   openssl-dev \
   patch \
   tar \
+  xz \
   zlib-dev \
   harfbuzz-dev \
   freetype-dev \
@@ -44,7 +45,6 @@ RUN apk add -U \
   lame-dev \
   opus-dev \
   libvorbis-dev \
-  fdk-aac-dev \
   dav1d-dev \
   rav1e-dev \
   aom-dev \
@@ -54,26 +54,19 @@ RUN apk add -U \
   raspberrypi-dev \
   raspberrypi-libs
 
-# install and patch ffmpeg
-RUN mkdir -p /dist && cd /dist && \
-  curl -fSL -O https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz && \
-  tar -xvz -f ffmpeg-${FFMPEG_VERSION}.tar.gz && \
-  rm ffmpeg-${FFMPEG_VERSION}.tar.gz
-
-COPY ./contrib /contrib
-
-RUN echo $uname
+COPY ./contrib /build-recipe/contrib
+COPY ./scripts/prepare-source.sh /build-recipe/scripts/prepare-source.sh
+COPY ./scripts/test-playout.sh ./scripts/test-encrypted-srt.sh /build-recipe/scripts/
+COPY Dockerfile.alpine.rpi /build-recipe/Dockerfile
+COPY LICENSE /build-recipe/LICENSE
+RUN mkdir -p /dist && cd /dist && /build-recipe/scripts/prepare-source.sh "$FFMPEG_VERSION" musl
 
 RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
-  apkArch="$(apk --print-arch)" && if [ $apkArch != "aarch64" ]; then MMAL_SUPPORT="--enable-mmal"; fi && \
-  patch -p1 < /contrib/posix-ioctl.patch && \
-  patch -p1 < /contrib/ffmpeg-jsonstats.patch && \
-  patch -p1 < /contrib/ffmpeg-hls.patch && \
+  MMAL_SUPPORT= && if [ "$(apk --print-arch)" = armv7 ]; then MMAL_SUPPORT=--enable-mmal; fi && \
   ./configure \
   --extra-version="castvane-${BUILD_COMMIT}-${BUILD_DATE}" \
   --prefix="${SRC}" \
   --extra-libs="-lpthread -lxml2 -lm -lsupc++ -lstdc++ -lssl -lcrypto -lz -lc -ldl" \
-  --enable-nonfree \
   --enable-gpl \
   --enable-version3 \
   --enable-static \
@@ -92,7 +85,6 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
   --enable-libmp3lame \
   --enable-libopus \
   --enable-libvorbis \
-  --enable-libfdk-aac \
   --enable-libdav1d \
   --enable-librav1e \
   --enable-libaom \
@@ -105,12 +97,19 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
   make install
 
 # export shared ffmpeg libs
+RUN /build-recipe/scripts/test-playout.sh /usr/bin/ffmpeg /usr/bin/ffprobe && \
+  /build-recipe/scripts/test-encrypted-srt.sh /usr/bin/ffmpeg /usr/bin/ffprobe
+
 RUN mkdir -p /ffmpeg/lib && \
-  ldd /usr/bin/ffmpeg | grep -o -e '/usr/lib/[^ ]*' | xargs -I % cp -v % /ffmpeg/lib
+  ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -o -e '/usr/lib/[^ ]*' | xargs -I % cp -v % /ffmpeg/lib
 
 FROM $BUILD_IMAGE AS final
+ARG FFMPEG_VERSION=9.1
 
 COPY --from=builder /usr/bin/ffmpeg /usr/bin/ffmpeg
+COPY --from=builder /usr/bin/ffprobe /usr/bin/ffprobe
+COPY --from=builder /dist/ffmpeg-${FFMPEG_VERSION}.tar.xz /usr/share/castvane-ffmpeg/source.tar.xz
+COPY --from=builder /build-recipe /usr/share/castvane-ffmpeg/recipe
 COPY --from=builder /ffmpeg/lib/* /usr/lib/
 
 RUN apk add --no-cache \
@@ -121,7 +120,9 @@ RUN apk add --no-cache \
   v4l-utils \
   raspberrypi-userland && \
   echo "/opt/vc/lib:/usr/local/lib:/usr/lib:/lib" > /etc/ld-musl-armhf.path && \
-  ffmpeg -buildconf
+  ffmpeg -hide_banner -L | grep -q "either version 3" && \
+  ffmpeg -h demuxer=castvane_playout | grep -q playout_control && \
+  ffprobe -version && ffmpeg -buildconf
 
 WORKDIR /tmp
 ENTRYPOINT ["/usr/bin/ffmpeg"]

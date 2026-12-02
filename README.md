@@ -37,16 +37,16 @@ docker run --rm castvane/ffmpeg:ffmpeg9.1-alpine3.23 -version
 | --- | --- |
 | `default` | Alpine 3.23 for `linux/amd64` |
 | `default_native` | Alpine 3.23 for the Docker builder's default platform |
-| `rpi` | Raspberry Pi on Alpine 3.21, using the builder's default platform |
+| `rpi` | Raspberry Pi on Alpine 3.23, using the builder's default platform |
 | `cuda12` | Ubuntu 24.04. Set `CUDA_VERSION=12.9.1` when invoking the script to match CI. |
 | `cuda13` | Ubuntu 26.04. Set `CUDA_VERSION=13.3.0` when invoking the script to match CI. |
 | `vaapi` | Ubuntu 26.04 for `linux/amd64` |
 
-See the [build script](Build.sh) for image tags and the Dockerfile for each variant for its FFmpeg configuration. The [binary export workflow](.github/workflows/build_base_alpine_static.yaml) is manually dispatched on a GitHub-hosted `ubuntu-latest` runner and is configured to export a workflow artifact.
+See the [build script](Build.sh) for image tags and the Dockerfile for each variant for its FFmpeg configuration. The [binary export workflow](.github/workflows/build_base_alpine_static.yaml) exports FFmpeg, FFprobe, and their bundled Alpine runtime libraries for each platform. Use the matching musl runtime or the container image.
 
 ## Patches
 
-The builds include patches for HLS playlist bandwidth estimation and JSON stream statistics. The Alpine container builds also apply the musl V4L2 ioctl patch. See the [patch documentation](contrib/README.md) for the available log prefixes and options.
+The builds include FFmpeg and FFprobe, HLS playlist bandwidth estimation, JSON stream statistics, and the Castvane live playout input. Each image build checks playout switching, keyframes, and encrypted SRT over loopback. The Alpine container builds also apply the musl V4L2 ioctl patch. See the [patch documentation](contrib/README.md) for the available log prefixes and options.
 
 ## Publishing
 
@@ -56,4 +56,4 @@ For optional Docker Hub publishing, add the `DOCKERHUB_USERNAME` and `DOCKERHUB_
 
 ## Licensing
 
-See [LICENSE](LICENSE) for Castvane's MIT license. FFmpeg and its dependencies have their own license terms. These Dockerfiles use `--enable-nonfree`, which FFmpeg marks as producing an unredistributable binary. Review the build configuration before distributing images.
+See [LICENSE](LICENSE) for Castvane's MIT license. FFmpeg and its dependencies have their own license terms. The recipes build FFmpeg under GPL version 3 or later and use FFmpeg’s native AAC encoder. CUDA recipes expose NVENC and NVDEC through the host driver. The builds omit the nonfree CUDA compiler option. The images carry the pinned FFmpeg release archive, build recipe, and patches under `/usr/share/castvane-ffmpeg`. Use `ffmpeg -L` and `ffmpeg -buildconf` to check the license and exact configure options.

@@ -1,12 +1,12 @@
-ARG BUILD_IMAGE=nvidia/cuda:12.6.1-devel-ubuntu24.04
-ARG DEPLOY_IMAGE=nvidia/cuda:12.6.1-runtime-ubuntu24.04
+ARG BUILD_IMAGE=nvidia/cuda:12.9.1-devel-ubuntu24.04
+ARG DEPLOY_IMAGE=nvidia/cuda:12.9.1-runtime-ubuntu24.04
 
 FROM $BUILD_IMAGE AS builder
 
 ARG FFNVCODEC_VERSION=12.2.72.0
 ARG BUILD_DATE=1970-01-01T00:00:00Z
 ARG BUILD_COMMIT=unknown
-ARG FFMPEG_VERSION=none
+ARG FFMPEG_VERSION=9.1
 
 ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 ENV SRC=/usr/local
@@ -42,7 +42,6 @@ RUN apt-get update -y && \
   libharfbuzz-dev \
   libsrt-openssl-dev \
   libxml2-dev \
-  libfdk-aac-dev \
   libharfbuzz-dev \
   libxml2-dev \
   libxcb1-dev \
@@ -51,36 +50,30 @@ RUN apt-get update -y && \
   libxcb-shape0-dev \
   zlib1g-dev
 
-# install and patch ffmpeg
-RUN mkdir -p /dist && cd /dist && \
-  curl -fSL -O https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz && \
-  curl -OLk https://github.com/FFmpeg/nv-codec-headers/releases/download/n${FFNVCODEC_VERSION}/nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
-  tar -xvz -f ffmpeg-${FFMPEG_VERSION}.tar.gz && \
+COPY ./contrib /build-recipe/contrib
+COPY ./scripts/prepare-source.sh /build-recipe/scripts/prepare-source.sh
+COPY ./scripts/test-playout.sh ./scripts/test-encrypted-srt.sh /build-recipe/scripts/
+COPY Dockerfile.ubuntu.cuda12 /build-recipe/Dockerfile
+COPY LICENSE /build-recipe/LICENSE
+RUN mkdir -p /dist && cd /dist && /build-recipe/scripts/prepare-source.sh "$FFMPEG_VERSION"
+RUN cd /dist && \
+  curl -fSLO https://github.com/FFmpeg/nv-codec-headers/releases/download/n${FFNVCODEC_VERSION}/nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
   tar -xvz -f nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
-  rm ffmpeg-${FFMPEG_VERSION}.tar.gz nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
-  cd nv-codec-headers-${FFNVCODEC_VERSION} && \
-  make install
-
-COPY ./contrib /contrib
+  cd nv-codec-headers-${FFNVCODEC_VERSION} && make install
 
 RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
-  patch -p1 < /contrib/ffmpeg-jsonstats.patch && \
-  patch -p1 < /contrib/ffmpeg-hls.patch && \
   ./configure \
   --extra-version="castvane-${BUILD_COMMIT}-${BUILD_DATE}" \
   --extra-libs="-lpthread -lxml2 -lm -lz -lsupc++ -lstdc++ -lssl -lcrypto -lc -ldl -lcurl" \
   --prefix="${SRC}" \
   --extra-cflags=-I/usr/local/cuda/include \
   --extra-ldflags=-L/usr/local/cuda/lib64 \
-  --enable-nonfree \
   --enable-gpl \
   --enable-version3 \
   --enable-static \
   --enable-openssl \
   --enable-libxml2 \
   --enable-cuda \
-  --enable-cuda-llvm \
-  --enable-cuda-nvcc \
   --enable-nvdec \
   --enable-nvenc \
   --enable-cuvid \
@@ -93,7 +86,6 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
   --enable-libx265 \
   --enable-libvpx \
   --enable-libmp3lame \
-  --enable-libfdk-aac \
   --enable-libopus \
   --enable-libvorbis \
   --enable-libdav1d \
@@ -101,19 +93,27 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
   --enable-libaom \
   --enable-libxcb \
   --disable-ffplay \
-  --disable-ffprobe \
   --disable-debug \
   --disable-doc && \
   make -j$(nproc) && \
   make install && \
   hash -r
 
+RUN /build-recipe/scripts/test-playout.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe && \
+  /build-recipe/scripts/test-encrypted-srt.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+
 RUN mkdir -p /ffmpeglibs && \
-  ldd /usr/local/bin/ffmpeg | grep -o -e '/lib/[a-z0-9_]*-linux-gnu/[^ ]*' | xargs -I % cp -v % /ffmpeglibs
+  ldd /usr/local/bin/ffmpeg /usr/local/bin/ffprobe | grep -o -e '/lib/[a-z0-9_]*-linux-gnu/[^ ]*' | xargs -I % cp -v % /ffmpeglibs
 
 FROM $DEPLOY_IMAGE
+ARG FFMPEG_VERSION=9.1
 
 COPY --from=builder /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=builder /usr/local/bin/ffprobe /usr/local/bin/ffprobe
+COPY --from=builder /dist/ffmpeg-${FFMPEG_VERSION}.tar.xz /usr/share/castvane-ffmpeg/source.tar.xz
+COPY --from=builder /build-recipe /usr/share/castvane-ffmpeg/recipe
+ARG FFNVCODEC_VERSION=12.2.72.0
+COPY --from=builder /dist/nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz /usr/share/castvane-ffmpeg/nv-codec-headers.tar.gz
 COPY --from=builder /ffmpeglibs /ffmpeglibs
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -122,7 +122,9 @@ RUN echo "/ffmpeglibs" > /etc/ld.so.conf.d/ffmpeg.conf && \
   ldconfig && \
   apt-get update && \
   apt-get install -y ca-certificates openssl tzdata v4l-utils fbset libasound2-dev && \
-  ffmpeg -buildconf
+  ffmpeg -hide_banner -L | grep -q "either version 3" && \
+  ffmpeg -h demuxer=castvane_playout | grep -q playout_control && \
+  ffprobe -version && ffmpeg -buildconf
 
 ENV NVIDIA_VISIBLE_DEVICES=all
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility

@@ -3,10 +3,10 @@ ARG DEPLOY_IMAGE=nvidia/cuda:11.8.0-runtime-ubuntu22.04
 
 FROM $BUILD_IMAGE AS builder
 
-ARG FFNVCODEC_VERSION=11.1.5.3
+ARG FFNVCODEC_VERSION=12.2.72.0
 ARG BUILD_DATE=1970-01-01T00:00:00Z
 ARG BUILD_COMMIT=unknown
-ARG FFMPEG_VERSION=none
+ARG FFMPEG_VERSION=9.1
 
 ARG FREETYPE_VERSION=2.13.2
 ARG XML2_VERSION=2.9.14
@@ -38,7 +38,6 @@ RUN apt-get update -y && \
   autoconf \
   libx265-dev \
   libmp3lame-dev \
-  libfdk-aac-dev \
   libv4l-dev \
   libasound2-dev \
   meson \
@@ -49,7 +48,7 @@ RUN curl --proto '=https' --tlsv1.3 https://sh.rustup.rs -sSf | sh -s -- -y
 
 # install librav1e
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://github.com/xiph/rav1e/archive/refs/tags/v${RAV1E_VERSION}.tar.gz && \
+  curl -fSLO https://github.com/xiph/rav1e/archive/refs/tags/v${RAV1E_VERSION}.tar.gz && \
   tar xfvz v${RAV1E_VERSION}.tar.gz && \
   rm v${RAV1E_VERSION}.tar.gz && \
   cd rav1e-${RAV1E_VERSION} && \
@@ -58,7 +57,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install libxml2
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://gitlab.gnome.org/GNOME/libxml2/-/archive/v${XML2_VERSION}/libxml2-v${XML2_VERSION}.tar.gz && \
+  curl -fSLO https://gitlab.gnome.org/GNOME/libxml2/-/archive/v${XML2_VERSION}/libxml2-v${XML2_VERSION}.tar.gz && \
   tar xfvz libxml2-v${XML2_VERSION}.tar.gz && \
   rm libxml2-v${XML2_VERSION}.tar.gz && \
   cd libxml2-v${XML2_VERSION} && \
@@ -71,7 +70,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install libdav1d
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://code.videolan.org/videolan/dav1d/-/archive/${DAV1D_VERSION}/dav1d-${DAV1D_VERSION}.tar.gz && \
+  curl -fSLO https://code.videolan.org/videolan/dav1d/-/archive/${DAV1D_VERSION}/dav1d-${DAV1D_VERSION}.tar.gz && \
   tar xfvz dav1d-${DAV1D_VERSION}.tar.gz && \
   rm dav1d-${DAV1D_VERSION}.tar.gz && \
   cd dav1d-${DAV1D_VERSION} && \
@@ -81,7 +80,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install x264
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://code.videolan.org/videolan/x264/-/archive/stable/x264-${X264_VERSION}.tar.gz && \
+  curl -fSLO https://code.videolan.org/videolan/x264/-/archive/stable/x264-${X264_VERSION}.tar.gz && \
   tar xfvz x264-${X264_VERSION}.tar.gz && \
   rm x264-${X264_VERSION}.tar.gz && \
   cd x264-${X264_VERSION}* && \
@@ -94,7 +93,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install opus
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz && \
+  curl -fSLO https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz && \
   tar xfvz opus-${OPUS_VERSION}.tar.gz && \
   rm opus-${OPUS_VERSION}.tar.gz && \
   cd opus-${OPUS_VERSION} && \
@@ -106,7 +105,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install ogg
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk http://downloads.xiph.org/releases/ogg/libogg-${OGG_VERSION}.tar.gz && \
+  curl -fSLO https://downloads.xiph.org/releases/ogg/libogg-${OGG_VERSION}.tar.gz && \
   tar xfvz libogg-${OGG_VERSION}.tar.gz && \
   rm libogg-${OGG_VERSION}.tar.gz && \
   cd libogg-${OGG_VERSION} && \
@@ -117,7 +116,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install vorbis
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk http://downloads.xiph.org/releases/vorbis/libvorbis-${VORBIS_VERSION}.tar.gz && \
+  curl -fSLO https://downloads.xiph.org/releases/vorbis/libvorbis-${VORBIS_VERSION}.tar.gz && \
   tar xfvz libvorbis-${VORBIS_VERSION}.tar.gz && \
   rm libvorbis-${VORBIS_VERSION}.tar.gz && \
   cd libvorbis-${VORBIS_VERSION} && \
@@ -128,7 +127,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install vpx
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://github.com/webmproject/libvpx/archive/refs/tags/v${VPX_VERSION}.tar.gz && \
+  curl -fSLO https://github.com/webmproject/libvpx/archive/refs/tags/v${VPX_VERSION}.tar.gz && \
   tar xfvz v${VPX_VERSION}.tar.gz && \
   rm v${VPX_VERSION}.tar.gz && \
   cd libvpx-${VPX_VERSION} && \
@@ -147,7 +146,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install freetype
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://download.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VERSION}.tar.gz && \
+  curl -fSLO https://download.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VERSION}.tar.gz && \
   tar xfvz freetype-${FREETYPE_VERSION}.tar.gz && \
   rm freetype-${FREETYPE_VERSION}.tar.gz && \
   cd freetype-${FREETYPE_VERSION} && \
@@ -159,7 +158,7 @@ RUN mkdir -p /dist && cd /dist && \
 
 # install srt
 RUN mkdir -p /dist && cd /dist && \
-  curl -OLk https://github.com/Haivision/srt/archive/refs/tags/v${SRT_VERSION}.tar.gz && \
+  curl -fSLO https://github.com/Haivision/srt/archive/refs/tags/v${SRT_VERSION}.tar.gz && \
   tar xfvz v${SRT_VERSION}.tar.gz && \
   rm v${SRT_VERSION}.tar.gz && \
   cd srt-${SRT_VERSION} && \
@@ -172,27 +171,23 @@ RUN mkdir -p /dist && cd /dist && \
   make -j$(nproc) && \
   make install
 
-# install and patch ffmpeg
-RUN mkdir -p /dist && cd /dist && \
-  curl -fSL -O https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz && \
-  curl -OLk https://github.com/FFmpeg/nv-codec-headers/releases/download/n${FFNVCODEC_VERSION}/nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
-  tar -xvz -f ffmpeg-${FFMPEG_VERSION}.tar.gz && \
+COPY ./contrib /build-recipe/contrib
+COPY ./scripts/prepare-source.sh /build-recipe/scripts/prepare-source.sh
+COPY ./scripts/test-playout.sh ./scripts/test-encrypted-srt.sh /build-recipe/scripts/
+COPY Dockerfile.ubuntu.cuda11 /build-recipe/Dockerfile
+COPY LICENSE /build-recipe/LICENSE
+RUN mkdir -p /dist && cd /dist && /build-recipe/scripts/prepare-source.sh "$FFMPEG_VERSION"
+RUN cd /dist && \
+  curl -fSLO https://github.com/FFmpeg/nv-codec-headers/releases/download/n${FFNVCODEC_VERSION}/nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
   tar -xvz -f nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
-  rm ffmpeg-${FFMPEG_VERSION}.tar.gz nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz && \
-  cd nv-codec-headers-${FFNVCODEC_VERSION} && \
-  make install
-
-COPY ./contrib /contrib
+  cd nv-codec-headers-${FFNVCODEC_VERSION} && make install
 
 RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
-  patch -p1 < /contrib/ffmpeg-jsonstats.patch && \
-  patch -p1 < /contrib/ffmpeg-hls.patch && \
   ./configure \
   --extra-version="castvane-${BUILD_COMMIT}-${BUILD_DATE}" \
   --prefix="${SRC}" \
   --extra-cflags=-I/usr/local/cuda/include \
   --extra-ldflags=-L/usr/local/cuda/lib64 \
-  --enable-nonfree \
   --enable-gpl \
   --enable-version3 \
   --enable-static \
@@ -210,27 +205,34 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
   --enable-libx265 \
   --enable-libvpx \
   --enable-libmp3lame \
-  --enable-libfdk-aac \
   --enable-libopus \
   --enable-libvorbis \
   --enable-libdav1d \
   --enable-librav1e \
   --disable-ffplay \
-  --disable-ffprobe \
   --disable-debug \
   --disable-doc && \
   make -j$(nproc) && \
   make install && \
   hash -r
 
+RUN /build-recipe/scripts/test-playout.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe && \
+  /build-recipe/scripts/test-encrypted-srt.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+
 RUN echo "/usr/local/lib" > /etc/ld.so.conf.d/ffmpeg.conf && \
   ldconfig && \
   mkdir -p /ffmpeglibs && \
-  ldd /usr/local/bin/ffmpeg | grep -o -E -e ' (/usr/local/lib|/lib/[a-z0-9_]+-linux-gnu)/[^ ]*' | xargs -I % cp -v % /ffmpeglibs
+  ldd /usr/local/bin/ffmpeg /usr/local/bin/ffprobe | grep -o -E -e ' (/usr/local/lib|/lib/[a-z0-9_]+-linux-gnu)/[^ ]*' | xargs -I % cp -v % /ffmpeglibs
 
 FROM $DEPLOY_IMAGE
+ARG FFMPEG_VERSION=9.1
 
 COPY --from=builder /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=builder /usr/local/bin/ffprobe /usr/local/bin/ffprobe
+COPY --from=builder /dist/ffmpeg-${FFMPEG_VERSION}.tar.xz /usr/share/castvane-ffmpeg/source.tar.xz
+COPY --from=builder /build-recipe /usr/share/castvane-ffmpeg/recipe
+ARG FFNVCODEC_VERSION=12.2.72.0
+COPY --from=builder /dist/nv-codec-headers-${FFNVCODEC_VERSION}.tar.gz /usr/share/castvane-ffmpeg/nv-codec-headers.tar.gz
 COPY --from=builder /ffmpeglibs /ffmpeglibs
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -243,7 +245,9 @@ RUN echo "/ffmpeglibs" > /etc/ld.so.conf.d/ffmpeg.conf && \
   fbset \
   zlib1g \
   libasound2-dev && \
-  ffmpeg -buildconf
+  ffmpeg -hide_banner -L | grep -q "either version 3" && \
+  ffmpeg -h demuxer=castvane_playout | grep -q playout_control && \
+  ffprobe -version && ffmpeg -buildconf
 
 ENV NVIDIA_VISIBLE_DEVICES=all
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility

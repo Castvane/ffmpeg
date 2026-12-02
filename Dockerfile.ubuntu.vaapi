@@ -5,7 +5,7 @@ FROM $BUILD_IMAGE AS builder
 
 ARG BUILD_DATE=1970-01-01T00:00:00Z
 ARG BUILD_COMMIT=unknown
-ARG FFMPEG_VERSION=none
+ARG FFMPEG_VERSION=9.1
 
 ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 ENV SRC=/usr/local
@@ -53,7 +53,6 @@ RUN apt-get update -y && \
   libfreetype-dev \
   libsrt-openssl-dev \
   libxml2-dev \
-  libfdk-aac-dev \
   libharfbuzz-dev \
   libxml2-dev \
   libxcb1-dev \
@@ -62,21 +61,17 @@ RUN apt-get update -y && \
   libxcb-shape0-dev \
   zlib1g-dev
 
-# install and patch ffmpeg
-RUN mkdir -p /dist && cd /dist && \
-  curl -fSL -O https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.gz && \
-  tar -xvz -f ffmpeg-${FFMPEG_VERSION}.tar.gz && \
-  rm ffmpeg-${FFMPEG_VERSION}.tar.gz
-
-COPY ./contrib /contrib
+COPY ./contrib /build-recipe/contrib
+COPY ./scripts/prepare-source.sh /build-recipe/scripts/prepare-source.sh
+COPY ./scripts/test-playout.sh ./scripts/test-encrypted-srt.sh /build-recipe/scripts/
+COPY Dockerfile.ubuntu.vaapi /build-recipe/Dockerfile
+COPY LICENSE /build-recipe/LICENSE
+RUN mkdir -p /dist && cd /dist && /build-recipe/scripts/prepare-source.sh "$FFMPEG_VERSION"
 
 RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
-  patch -p1 < /contrib/ffmpeg-jsonstats.patch && \
-  patch -p1 < /contrib/ffmpeg-hls.patch && \
   ./configure \
   --extra-version="castvane-${BUILD_COMMIT}-${BUILD_DATE}" \
   --prefix="${SRC}" \
-  --enable-nonfree \
   --enable-gpl \
   --enable-version3 \
   --enable-static \
@@ -95,27 +90,31 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
   --enable-libmp3lame \
   --enable-libopus \
   --enable-libvorbis \
-  --enable-libfdk-aac \
   --enable-libdav1d \
   --enable-librav1e \
   --enable-libaom \
   --enable-libxcb \
   --disable-ffplay \
-  --disable-ffprobe \
   --disable-debug \
   --disable-doc && \
   make -j$(nproc) && \
   make install && \
   hash -r
 
+RUN /build-recipe/scripts/test-playout.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe && \
+  /build-recipe/scripts/test-encrypted-srt.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+
 RUN mkdir -p /ffmpeglibs && \
-  ldd /usr/local/bin/ffmpeg | grep -o -e '/lib/[a-z0-9_]*-linux-gnu/[^ ]*' | xargs -I % cp -v % /ffmpeglibs
+  ldd /usr/local/bin/ffmpeg /usr/local/bin/ffprobe | grep -o -e '/lib/[a-z0-9_]*-linux-gnu/[^ ]*' | xargs -I % cp -v % /ffmpeglibs
 
 FROM $DEPLOY_IMAGE
+ARG FFMPEG_VERSION=9.1
 
 COPY --from=builder /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=builder /usr/local/bin/ffprobe /usr/local/bin/ffprobe
+COPY --from=builder /dist/ffmpeg-${FFMPEG_VERSION}.tar.xz /usr/share/castvane-ffmpeg/source.tar.xz
+COPY --from=builder /build-recipe /usr/share/castvane-ffmpeg/recipe
 COPY --from=builder /ffmpeglibs /ffmpeglibs
-COPY --from=builder /usr/lib/x86_64-linux-gnu usr/lib/x86_64-linux-gnu
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu
@@ -126,6 +125,7 @@ RUN echo "/ffmpeglibs" > /etc/ld.so.conf.d/ffmpeg.conf && \
   apt-get update && \
   apt-get install -y \
   ca-certificates \
+  xz-utils \
   tzdata \
   v4l-utils \
   fbset \
@@ -133,7 +133,9 @@ RUN echo "/ffmpeglibs" > /etc/ld.so.conf.d/ffmpeg.conf && \
   zlib1g \
   i965-va-driver-shaders \
   libasound2-dev && \
-  ffmpeg -buildconf
+  ffmpeg -hide_banner -L | grep -q "either version 3" && \
+  ffmpeg -h demuxer=castvane_playout | grep -q playout_control && \
+  ffprobe -version && ffmpeg -buildconf
 
 WORKDIR /tmp
 ENTRYPOINT ["/usr/local/bin/ffmpeg"]

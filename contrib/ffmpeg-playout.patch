@@ -1,0 +1,452 @@
+--- a/configure
++++ b/configure
+@@ -3946,6 +3946,7 @@
+ mp3_demuxer_select="mpegaudio_parser"
+ mp3_muxer_select="mpegaudioheader"
+ mp4_muxer_select="mov_muxer"
++castvane_playout_demuxer_select="matroska_muxer"
+ mpegts_demuxer_select="iso_media"
+ mpegts_muxer_select="ac3_parser adts_muxer latm_muxer h264_mp4toannexb_bsf hevc_mp4toannexb_bsf vvc_mp4toannexb_bsf"
+ mpegtsraw_demuxer_select="mpegts_demuxer"
+--- a/libavformat/Makefile
++++ b/libavformat/Makefile
+@@ -183,6 +183,7 @@
+ OBJS-$(CONFIG_CODEC2_MUXER)              += codec2.o rawenc.o
+ OBJS-$(CONFIG_CODEC2RAW_DEMUXER)         += codec2.o pcm.o
+ OBJS-$(CONFIG_CODEC2RAW_MUXER)           += rawenc.o
++OBJS-$(CONFIG_CASTVANE_PLAYOUT_DEMUXER)   += castvane_playout.o
+ OBJS-$(CONFIG_CONCAT_DEMUXER)            += concatdec.o
+ OBJS-$(CONFIG_CRC_MUXER)                 += crcenc.o
+ OBJS-$(CONFIG_DATA_DEMUXER)              += rawdec.o
+--- a/libavformat/allformats.c
++++ b/libavformat/allformats.c
+@@ -127,6 +127,7 @@
+ extern const FFOutputFormat ff_codec2_muxer;
+ extern const FFInputFormat  ff_codec2raw_demuxer;
+ extern const FFOutputFormat ff_codec2raw_muxer;
++extern const FFInputFormat  ff_castvane_playout_demuxer;
+ extern const FFInputFormat  ff_concat_demuxer;
+ extern const FFOutputFormat ff_crc_muxer;
+ extern const FFInputFormat  ff_dash_demuxer;
+--- /dev/null
++++ b/libavformat/castvane_playout.c
+@@ -0,0 +1,419 @@
++/*
++ * Copyright (c) 2026 Castvane contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "libavutil/avstring.h"
++#include "libavutil/common.h"
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/time.h"
++#include "avformat.h"
++#include "demux.h"
++
++#define MAX_STREAMS 32
++#define MAX_ADDRESS 2048
++#define IO_TIMEOUT (5 * AV_TIME_BASE)
++#define KEYFRAME_LIMIT (2 * 1024 * 1024)
++
++typedef struct Playout {
++    const AVClass *class;
++    char *control;
++    char *active;
++    AVFormatContext *parent;
++    AVFormatContext *source;
++    int64_t deadline;
++    int64_t last_status;
++    int64_t last_frame;
++    int64_t base;
++    int64_t offset;
++    int64_t end;
++    int64_t last_dts[MAX_STREAMS];
++    uint64_t generation;
++    uint64_t applied;
++    uint64_t packets;
++    uint64_t bytes;
++    int keyframe_required;
++    int video;
++    int discontinuity;
++    const char *state;
++    const char *result;
++} Playout;
++
++static int interrupted(void *opaque)
++{
++    Playout *ctx = opaque;
++    AVIOInterruptCB *parent = &ctx->parent->interrupt_callback;
++    return (parent->callback && parent->callback(parent->opaque)) ||
++           (ctx->deadline && av_gettime_relative() >= ctx->deadline);
++}
++
++static char *control_path(const Playout *ctx, const char *name)
++{
++    return av_asprintf("%s/%s", ctx->control, name);
++}
++
++static void publish(const Playout *ctx, const char *name, const char *temporary,
++                    const void *bytes, size_t size)
++{
++    char *path = control_path(ctx, name);
++    char *tmp = control_path(ctx, temporary);
++    FILE *file;
++    if (path && tmp && (file = fopen(tmp, "wb"))) {
++        int ok = fwrite(bytes, 1, size, file) == size;
++        if (!fclose(file) && ok)
++            rename(tmp, path);
++        remove(tmp);
++    }
++    av_free(path);
++    av_free(tmp);
++}
++
++static void status(Playout *ctx, int force)
++{
++    char message[384];
++    int length;
++    int64_t now = av_gettime_relative();
++    if (!force && now - ctx->last_status < AV_TIME_BASE / 2)
++        return;
++    ctx->last_status = now;
++    length = snprintf(message, sizeof(message),
++        "{\"version\":1,\"generation\":%"PRIu64",\"applied\":%"PRIu64
++        ",\"state\":\"%s\",\"result\":\"%s\",\"packets\":%"PRIu64
++        ",\"bytes\":%"PRIu64",\"time_us\":%"PRId64"}\n",
++        ctx->generation, ctx->applied, ctx->state, ctx->result, ctx->packets,
++        ctx->bytes, ctx->end);
++    if (length > 0 && length < sizeof(message))
++        publish(ctx, "status", "status.tmp", message, length);
++}
++
++static int match_stream(const AVCodecParameters *a, const AVCodecParameters *b)
++{
++    return a->codec_type == b->codec_type && a->codec_id == b->codec_id &&
++           a->width == b->width && a->height == b->height &&
++           a->sample_rate == b->sample_rate &&
++           !av_channel_layout_compare(&a->ch_layout, &b->ch_layout) &&
++           a->extradata_size == b->extradata_size &&
++           (!a->extradata_size || !memcmp(a->extradata, b->extradata, a->extradata_size));
++}
++
++static int open_source(Playout *ctx, const char *address, AVFormatContext **output)
++{
++    AVFormatContext *input = avformat_alloc_context();
++    AVDictionary *options = NULL;
++    int ret;
++    if (!input)
++        return AVERROR(ENOMEM);
++    /* Keep nested prodding within the caller's protocol policy. */
++    if (ctx->parent->protocol_whitelist) {
++        ret = av_dict_set(&options, "protocol_whitelist", ctx->parent->protocol_whitelist, 0);
++        if (ret < 0)
++            goto done;
++    }
++    if (ctx->parent->protocol_blacklist) {
++        ret = av_dict_set(&options, "protocol_blacklist", ctx->parent->protocol_blacklist, 0);
++        if (ret < 0)
++            goto done;
++    }
++    ret = av_dict_set_int(&options, "rw_timeout", IO_TIMEOUT, 0);
++    if (ret < 0)
++        goto done;
++    input->interrupt_callback = (AVIOInterruptCB){ interrupted, ctx };
++    input->max_streams = MAX_STREAMS;
++    ctx->deadline = av_gettime_relative() + IO_TIMEOUT;
++    ret = avformat_open_input(&input, address, NULL, &options);
++    if (ret >= 0)
++        ret = avformat_find_stream_info(input, NULL);
++    ctx->deadline = 0;
++    if (ret < 0)
++        goto done;
++    if (!input->nb_streams || input->nb_streams > MAX_STREAMS) {
++        ret = AVERROR_INVALIDDATA;
++        goto done;
++    }
++    if (ctx->parent->nb_streams) {
++        if (input->nb_streams != ctx->parent->nb_streams) {
++            ret = AVERROR_INVALIDDATA;
++            goto done;
++        }
++        for (unsigned i = 0; i < input->nb_streams; i++) {
++            if (!match_stream(ctx->parent->streams[i]->codecpar, input->streams[i]->codecpar)) {
++                ret = AVERROR_INVALIDDATA;
++                goto done;
++            }
++        }
++    }
++    *output = input;
++    input = NULL;
++done:
++    av_dict_free(&options);
++    avformat_close_input(&input);
++    return ret;
++}
++
++static void use_source(Playout *ctx, AVFormatContext *source)
++{
++    avformat_close_input(&ctx->source);
++    ctx->source = source;
++    ctx->discontinuity = 1;
++    ctx->keyframe_required = ctx->video >= 0;
++    ctx->state = "running";
++}
++
++static void check_command(Playout *ctx)
++{
++    char *path = control_path(ctx, "command");
++    char address[MAX_ADDRESS + 2], revision[32], *end;
++    FILE *file = path ? fopen(path, "rb") : NULL;
++    AVFormatContext *source = NULL;
++    uint64_t generation;
++    int ret;
++    av_free(path);
++    if (!file)
++        return;
++    if (!fgets(revision, sizeof(revision), file) ||
++        !fgets(address, sizeof(address), file) || !strchr(address, '\n') || fgetc(file) != EOF) {
++        fclose(file);
++        return;
++    }
++    fclose(file);
++    if (revision[0] < '1' || revision[0] > '9')
++        return;
++    errno = 0;
++    generation = strtoull(revision, &end, 10);
++    if (errno || strcmp(end, "\n") || generation <= ctx->generation)
++        return;
++    ctx->generation = generation;
++    address[strcspn(address, "\n")] = '\0';
++    if (strchr(address, '\r')) {
++        ctx->result = "invalid";
++        status(ctx, 1);
++        return;
++    }
++    ctx->result = "opening";
++    status(ctx, 1);
++    /* A blank address reopens the existing source. Some live sources permit only one reader. */
++    if (!address[0])
++        avformat_close_input(&ctx->source);
++    ret = open_source(ctx, address[0] ? address : ctx->active, &source);
++    if (ret >= 0 && address[0]) {
++        char *replacement = av_strdup(address);
++        if (!replacement)
++            ret = AVERROR(ENOMEM);
++        else {
++            av_freep(&ctx->active);
++            ctx->active = replacement;
++        }
++    }
++    if (ret < 0) {
++        avformat_close_input(&source);
++        ctx->result = ret == AVERROR_INVALIDDATA ? "incompatible" : "unavailable";
++        if (!ctx->source)
++            ctx->state = "reconnecting";
++    } else {
++        use_source(ctx, source);
++        ctx->applied = generation;
++        ctx->result = "ok";
++    }
++    status(ctx, 1);
++}
++
++static void keyframe(Playout *ctx, const AVPacket *packet, const AVStream *stream)
++{
++    AVFormatContext *image = NULL;
++    AVPacket *copy = NULL;
++    AVStream *out;
++    uint8_t *bytes = NULL;
++    int size;
++    int ok = 0;
++    int64_t now = av_gettime_relative();
++    if (packet->size > KEYFRAME_LIMIT || now - ctx->last_frame < 2 * AV_TIME_BASE)
++        return;
++    ctx->last_frame = now;
++    if (avformat_alloc_output_context2(&image, NULL, "matroska", NULL) < 0)
++        return;
++    out = avformat_new_stream(image, NULL);
++    if (!out || avcodec_parameters_copy(out->codecpar, stream->codecpar) < 0 ||
++        avio_open_dyn_buf(&image->pb) < 0)
++        goto done;
++    out->codecpar->codec_tag = 0;
++    out->time_base = stream->time_base;
++    copy = av_packet_clone(packet);
++    if (!copy || avformat_write_header(image, NULL) < 0)
++        goto done;
++    copy->stream_index = 0;
++    copy->pos = -1;
++    copy->pts = copy->dts = 0;
++    av_packet_rescale_ts(copy, stream->time_base, out->time_base);
++    ok = av_write_frame(image, copy) >= 0 && av_write_trailer(image) >= 0;
++done:
++    if (image->pb) {
++        size = avio_close_dyn_buf(image->pb, &bytes);
++        if (ok && size > 0 && size <= KEYFRAME_LIMIT + 65536)
++            publish(ctx, "keyframe.mkv", "keyframe.tmp", bytes, size);
++    }
++    av_free(bytes);
++    av_packet_free(&copy);
++    avformat_free_context(image);
++}
++
++static int read_header(AVFormatContext *parent)
++{
++    Playout *ctx = parent->priv_data;
++    AVFormatContext *source = NULL;
++    int ret;
++    if (!ctx->control || !ctx->control[0] || !parent->url ||
++        strlen(parent->url) > MAX_ADDRESS || strpbrk(parent->url, "\r\n"))
++        return AVERROR(EINVAL);
++    ctx->parent = parent;
++    ctx->active = av_strdup(parent->url);
++    if (!ctx->active)
++        return AVERROR(ENOMEM);
++    ctx->state = "opening";
++    ctx->result = "idle";
++    status(ctx, 1);
++    ret = open_source(ctx, ctx->active, &source);
++    if (ret < 0)
++        return ret;
++    ctx->source = source;
++    ctx->video = -1;
++    for (unsigned i = 0; i < source->nb_streams; i++) {
++        AVStream *stream = avformat_new_stream(parent, NULL);
++        AVStream *original = source->streams[i];
++        if (!stream)
++            return AVERROR(ENOMEM);
++        ret = avcodec_parameters_copy(stream->codecpar, original->codecpar);
++        if (ret < 0)
++            return ret;
++        stream->codecpar->codec_tag = 0;
++        stream->time_base = original->time_base;
++        stream->avg_frame_rate = original->avg_frame_rate;
++        stream->disposition = original->disposition;
++        if (ctx->video < 0 && original->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
++            ctx->video = i;
++        ctx->last_dts[i] = AV_NOPTS_VALUE;
++    }
++    ctx->keyframe_required = ctx->video >= 0;
++    ctx->discontinuity = 1;
++    ctx->state = "running";
++    status(ctx, 1);
++    return 0;
++}
++
++static int read_packet(AVFormatContext *parent, AVPacket *packet)
++{
++    Playout *ctx = parent->priv_data;
++    for (;;) {
++        AVStream *stream;
++        int64_t stamp, timeline, duration, shift;
++        unsigned index;
++        int ret;
++        if (interrupted(ctx))
++            return AVERROR_EXIT;
++        check_command(ctx);
++        if (!ctx->source) {
++            AVFormatContext *source = NULL;
++            ret = open_source(ctx, ctx->active, &source);
++            if (ret < 0) {
++                status(ctx, 0);
++                av_usleep(200000);
++                continue;
++            }
++            use_source(ctx, source);
++            status(ctx, 1);
++        }
++        ctx->deadline = av_gettime_relative() + IO_TIMEOUT;
++        ret = av_read_frame(ctx->source, packet);
++        ctx->deadline = 0;
++        if (ret == AVERROR(EAGAIN)) {
++            av_usleep(10000);
++            continue;
++        }
++        if (ret < 0) {
++            avformat_close_input(&ctx->source);
++            ctx->state = "reconnecting";
++            status(ctx, 1);
++            av_usleep(200000);
++            continue;
++        }
++        index = packet->stream_index;
++        if (index >= parent->nb_streams ||
++            (ctx->keyframe_required && (index != ctx->video || !(packet->flags & AV_PKT_FLAG_KEY)))) {
++            av_packet_unref(packet);
++            continue;
++        }
++        ctx->keyframe_required = 0;
++        stream = parent->streams[index];
++        av_packet_rescale_ts(packet, ctx->source->streams[index]->time_base, stream->time_base);
++        stamp = packet->dts != AV_NOPTS_VALUE ? packet->dts : packet->pts;
++        if (stamp != AV_NOPTS_VALUE) {
++            timeline = av_rescale_q(stamp, stream->time_base, AV_TIME_BASE_Q);
++            if (ctx->discontinuity) {
++                ctx->discontinuity = 0;
++                ctx->base = timeline;
++                ctx->offset = ctx->end;
++            }
++            shift = av_rescale_q(av_sat_sub64(ctx->offset, ctx->base), AV_TIME_BASE_Q, stream->time_base);
++            if (packet->dts != AV_NOPTS_VALUE) {
++                int64_t next = av_sat_add64(packet->dts, shift);
++                if (ctx->last_dts[index] != AV_NOPTS_VALUE && next <= ctx->last_dts[index])
++                    shift = av_sat_add64(shift, av_sat_sub64(av_sat_add64(ctx->last_dts[index], 1), next));
++                packet->dts = av_sat_add64(packet->dts, shift);
++                ctx->last_dts[index] = packet->dts;
++            }
++            if (packet->pts != AV_NOPTS_VALUE)
++                packet->pts = av_sat_add64(packet->pts, shift);
++            duration = FFMAX(av_rescale_q(packet->duration, stream->time_base, AV_TIME_BASE_Q), 1);
++            ctx->end = FFMAX(ctx->end, av_sat_add64(av_rescale_q(av_sat_add64(stamp, shift),
++                                                              stream->time_base, AV_TIME_BASE_Q), duration));
++        }
++        packet->pos = -1;
++        ctx->packets++;
++        ctx->bytes += packet->size;
++        if (index == ctx->video && packet->flags & AV_PKT_FLAG_KEY)
++            keyframe(ctx, packet, stream);
++        status(ctx, 0);
++        return 0;
++    }
++}
++
++static int read_close(AVFormatContext *parent)
++{
++    Playout *ctx = parent->priv_data;
++    avformat_close_input(&ctx->source);
++    av_freep(&ctx->active);
++    ctx->state = "stopped";
++    if (ctx->control && ctx->result)
++        status(ctx, 1);
++    return 0;
++}
++
++static const AVOption options[] = {
++    { "playout_control", "private Castvane playout control directory", offsetof(Playout, control),
++      AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, AV_OPT_FLAG_DECODING_PARAM },
++    { NULL }
++};
++
++static const AVClass playout_class = {
++    .class_name = "Castvane playout demuxer",
++    .item_name = av_default_item_name,
++    .option = options,
++    .version = LIBAVUTIL_VERSION_INT,
++};
++
++const FFInputFormat ff_castvane_playout_demuxer = {
++    .p.name = "castvane_playout",
++    .p.long_name = NULL_IF_CONFIG_SMALL("Castvane live playout"),
++    .p.flags = AVFMT_NOFILE | AVFMT_NOBINSEARCH | AVFMT_NOGENSEARCH | AVFMT_NO_BYTE_SEEK,
++    .p.priv_class = &playout_class,
++    .flags_internal = FF_INFMT_FLAG_INIT_CLEANUP,
++    .priv_data_size = sizeof(Playout),
++    .read_header = read_header,
++    .read_packet = read_packet,
++    .read_close = read_close,
++};

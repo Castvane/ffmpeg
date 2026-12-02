@@ -1,6 +1,6 @@
 #!/bin/bash
 
-set -au
+set -euo pipefail
 
 function build_default_native() {
   export OS_NAME=alpine
@@ -32,7 +32,7 @@ function build_default() {
 
 function build_rpi() {
   export OS_NAME=alpine
-  export OS_VERSION=3.21
+  export OS_VERSION=3.23
   export FFMPEG_VERSION=9.1
 
   docker build \
@@ -47,6 +47,7 @@ function build_cuda12() {
   export OS_NAME=ubuntu
   export OS_VERSION=24.04
   export FFMPEG_VERSION=9.1
+  local CUDA_VERSION=${CUDA_VERSION:-12.9.1}
   export FFNVCODEC_VERSION=12.2.72.0
 
   docker build \
@@ -63,6 +64,7 @@ function build_cuda13() {
   export OS_NAME=ubuntu
   export OS_VERSION=26.04
   export FFMPEG_VERSION=9.1
+  local CUDA_VERSION=${CUDA_VERSION:-13.3.0}
   export FFNVCODEC_VERSION=13.0.19.0
 
   docker build \
@@ -93,7 +95,7 @@ function build_vaapi() {
 
 main() {
   if [[ $# == 0 ]]; then
-    echo "Options available: default, default_native, rpi, cuda12, vaapi"
+    echo "Options available: default, default_native, rpi, cuda12, cuda13, vaapi"
     exit 0
   else
     if [[ $1 == "default" ]]; then
@@ -108,10 +110,11 @@ main() {
       build_cuda13
     elif [[ $1 == "vaapi" ]]; then
       build_vaapi
+    else
+      printf 'Unknown build target: %s\n' "$1" >&2
+      return 2
     fi
   fi
 }
 
-main $@
-
-exit 0
+main "$@"
