@@ -94,6 +94,7 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
 
 # export shared ffmpeg libs
 RUN /build-recipe/scripts/test-playout.sh /usr/bin/ffmpeg /usr/bin/ffprobe && \
+  /build-recipe/scripts/test-playout.sh /usr/bin/ffmpeg /usr/bin/ffprobe h264 && \
   /build-recipe/scripts/test-encrypted-srt.sh /usr/bin/ffmpeg /usr/bin/ffprobe
 
 RUN mkdir -p /ffmpeg/lib && \

@@ -217,6 +217,7 @@ RUN cd /dist/ffmpeg-${FFMPEG_VERSION} && \
   hash -r
 
 RUN /build-recipe/scripts/test-playout.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe && \
+  /build-recipe/scripts/test-playout.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe h264 && \
   /build-recipe/scripts/test-encrypted-srt.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
 
 RUN echo "/usr/local/lib" > /etc/ld.so.conf.d/ffmpeg.conf && \
